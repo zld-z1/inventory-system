@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>进销存系统</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Microsoft YaHei', sans-serif; background: #f0f4f8; padding: 20px; max-width: 1000px; margin: 0 auto; }
+        h1 { text-align: center; color: #2c3e50; margin: 20px 0; }
+        .card { background: white; border-radius: 12px; box-shadow: 0 4px 12px rgba(0,0,0,0.08); padding: 20px; margin-bottom: 20px; }
+        .card h2 { border-bottom: 2px solid #3498db; padding-bottom: 8px; margin-bottom: 15px; }
+        .form-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 15px; }
+        .form-row input, .form-row select { padding: 10px; border: 1px solid #dcdde1; border-radius: 6px; font-size: 14px; min-width: 150px; flex: 1; }
+        .btn { padding: 10px 20px; border: none; border-radius: 6px; color: white; font-size: 14px; cursor: pointer; }
+        .btn:hover { opacity: 0.9; }
+        .btn-green { background: #27ae60; }
+        .btn-red { background: #e74c3c; }
+        .btn-gray { background: #95a5a6; margin-top: 10px; }
+        table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+        th, td { padding: 12px 8px; text-align: left; border-bottom: 1px solid #ecf0f1; }
+        th { background: #f8f9fa; font-weight: 600; }
+        .low-stock { color: #e74c3c; font-weight: bold; }
+        .log-time { color: #7f8c8d; font-size: 0.9em; }
+        .warning { color: #e67e22; font-size: 0.9em; margin-top: 5px; }
+    </style>
+</head>
+<body>
+    <h1>📦 进销存管理系统</h1>
+
+    <div class="card">
+        <h2>➕ 添加新产品</h2>
+        <div class="form-row">
+            <input type="text" id="newProductName" placeholder="输入产品名称">
+            <button class="btn btn-green" onclick="addProduct()">添加产品</button>
+        </div>
+        <div class="warning">产品名重复会提示</div>
+    </div>
+
+    <div class="card">
+        <h2>📥 入库 / 📤 出库</h2>
+        <div class="form-row">
+            <select id="productSelect"><option value="">-- 请选择产品 --</option></select>
+            <input type="number" id="quantityInput" placeholder="数量" min="1" value="1">
+            <button class="btn btn-green" onclick="stockIn()">入库</button>
+            <button class="btn btn-red" onclick="stockOut()">出库</button>
+        </div>
+        <div class="warning" id="operationMsg"></div>
+    </div>
+
+    <div class="card">
+        <h2>📋 实时库存表</h2>
+        <table>
+            <thead><tr><th>产品名称</th><th>当前库存</th><th>状态</th></tr></thead>
+            <tbody id="stockTableBody"><tr><td colspan="3">加载中...</td></tr></tbody>
+        </table>
+    </div>
+
+    <div class="card">
+        <h2>📝 我的操作记录</h2>
+        <table>
+            <thead><tr><th>时间</th><th>产品</th><th>操作</th><th>数量</th></tr></thead>
+            <tbody id="logTableBody"><tr><td colspan="4">暂无记录</td></tr></tbody>
+        </table>
+        <button class="btn btn-gray" onclick="clearLogs()">清空我的记录</button>
+    </div>
+
+    <script>
+        // 所有请求都发给自己的后端中转，保证安全
+        const API_BASE = '/api/proxy';
+
+        // 本地操作日志（每个人看到自己的）
+        const LOG_KEY = 'my_logs';
+        function loadLogs() {
+            const data = localStorage.getItem(LOG_KEY);
+            return data ? JSON.parse(data) : [];
+        }
+        function saveLogs(logs) {
+            if (logs.length > 50) logs = logs.slice(-50);
+            localStorage.setItem(LOG_KEY, JSON.stringify(logs));
+        }
+        function addLog(product, action, qty) {
+            const logs = loadLogs();
+            logs.push({ time: new Date().toLocaleString(), product, action, qty });
+            saveLogs(logs);
+            renderLogs();
+        }
+
+        // 从云端加载产品数据
+        async function loadProducts() {
+            const res = await fetch(API_BASE + '?action=read');
+            const data = await res.json();
+            return data || {};   // npoint返回的直接就是产品对象
+        }
+
+        // 保存产品数据到云端
+        async function saveProducts(products) {
+            await fetch(API_BASE, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'write', data: products })
+            });
+        }
+
+        // 刷新界面
+        async function refreshAll() {
+            const products = await loadProducts();
+            updateSelect(products);
+            renderTable(products);
+            renderLogs();
+        }
+
+        function updateSelect(products) {
+            const select = document.getElementById('productSelect');
+            select.innerHTML = '<option value="">-- 请选择产品 --</option>';
+            for (let name in products) {
+                const opt = document.createElement('option');
+                opt.value = name;
+                opt.textContent = name;
+                select.appendChild(opt);
+            }
+        }
+
+        function renderTable(products) {
+            const tbody = document.getElementById('stockTableBody');
+            tbody.innerHTML = '';
+            const names = Object.keys(products);
+            if (names.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="3" style="text-align:center;">暂无产品，请先添加</td></tr>';
+                return;
+            }
+            names.forEach(name => {
+                const qty = products[name];
+                const status = qty === 0 ? '缺货' : (qty < 10 ? '库存偏低' : '正常');
+                tbody.innerHTML += `<tr>
+                    <td>${escHtml(name)}</td>
+                    <td>${qty}</td>
+                    <td class="${qty < 10 ? 'low-stock' : ''}">${status}</td>
+                </tr>`;
+            });
+        }
+
+        function renderLogs() {
+            const logs = loadLogs();
+            const tbody = document.getElementById('logTableBody');
+            tbody.innerHTML = '';
+            if (logs.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="4">暂无记录</td></tr>';
+                return;
+            }
+            [...logs].reverse().forEach(log => {
+                tbody.innerHTML += `<tr>
+                    <td class="log-time">${log.time}</td>
+                    <td>${escHtml(log.product)}</td>
+                    <td>${log.action}</td>
+                    <td>${log.qty}</td>
+                </tr>`;
+            });
+        }
+
+        function showMsg(msg, isError = false) {
+            const el = document.getElementById('operationMsg');
+            el.textContent = msg;
+            el.style.color = isError ? '#e74c3c' : '#27ae60';
+            setTimeout(() => { el.textContent = ''; }, 3000);
+        }
+
+        async function addProduct() {
+            const name = document.getElementById('newProductName').value.trim();
+            if (!name) return showMsg('请输入产品名称', true);
+            const products = await loadProducts();
+            if (products.hasOwnProperty(name)) return showMsg('产品已存在', true);
+            products[name] = 0;
+            await saveProducts(products);
+            document.getElementById('newProductName').value = '';
+            addLog(name, '新增产品', 0);
+            await refreshAll();
+            showMsg(`产品“${name}”添加成功`);
+        }
+
+        async function stockIn() {
+            const name = document.getElementById('productSelect').value;
+            const qty = parseInt(document.getElementById('quantityInput').value);
+            if (!name) return showMsg('请选择产品', true);
+            if (isNaN(qty) || qty <= 0) return showMsg('数量需大于0', true);
+            const products = await loadProducts();
+            products[name] = (products[name] || 0) + qty;
+            await saveProducts(products);
+            document.getElementById('quantityInput').value = 1;
+            addLog(name, '入库', qty);
+            await refreshAll();
+            showMsg(`成功入库 +${qty}`);
+        }
+
+        async function stockOut() {
+            const name = document.getElementById('productSelect').value;
+            const qty = parseInt(document.getElementById('quantityInput').value);
+            if (!name) return showMsg('请选择产品', true);
+            if (isNaN(qty) || qty <= 0) return showMsg('数量需大于0', true);
+            const products = await loadProducts();
+            const current = products[name] || 0;
+            if (current < qty) return showMsg(`库存不足，当前只有${current}件`, true);
+            products[name] = current - qty;
+            await saveProducts(products);
+            document.getElementById('quantityInput').value = 1;
+            addLog(name, '出库', qty);
+            await refreshAll();
+            showMsg(`成功出库 -${qty}`);
+        }
+
+        function clearLogs() {
+            if (confirm('确定清空你的操作记录吗？')) {
+                localStorage.removeItem(LOG_KEY);
+                renderLogs();
+                showMsg('记录已清空');
+            }
+        }
+
+        function escHtml(text) {
+            const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
+            return text.replace(/[&<>"']/g, m => map[m]);
+        }
+
+        window.onload = refreshAll;
+    </script>
+</body>
+</html>
